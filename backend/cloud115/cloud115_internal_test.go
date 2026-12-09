@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/lib/linkcache"
 	"github.com/rclone/rclone/lib/pacer"
@@ -134,4 +135,16 @@ func TestOpenLinkRefused(t *testing.T) {
 	assert.Equal(t, "content", open())
 	assert.Equal(t, int32(2), fetches.Load())
 	assert.Equal(t, int32(4), downloads.Load())
+}
+
+// The token of an upload init hashes the app version the form states: for
+// the driver's own version it matches the driver's token, and for another
+// version it differs, as 115 checks it against the stated one
+func TestUploadToken(t *testing.T) {
+	client := driver115.Defalut()
+	client.UserID = 123456789
+	args := []string{"FILEID", "PREID", "1796808265", "48", "KEY", "VAL"}
+	driverToken := client.GenerateToken(args[0], args[1], args[2], args[3], args[4], args[5])
+	assert.Equal(t, driverToken, uploadToken(client.UserID, args[0], args[2], args[3], args[4], args[5], "27.0.5.7"))
+	assert.NotEqual(t, driverToken, uploadToken(client.UserID, args[0], args[2], args[3], args[4], args[5], "36.0.1"))
 }

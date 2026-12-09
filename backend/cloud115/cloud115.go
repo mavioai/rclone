@@ -410,6 +410,8 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		return nil, fmt.Errorf("chunk_size %v is less than %v", opt.ChunkSize, minChunkSize)
 	}
 
+	root = strings.Trim(root, "/")
+
 	version := currentAppVersion(ctx)
 	client, httpClient := newClient(ctx, version)
 	f := &Fs{

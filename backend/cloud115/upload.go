@@ -3,6 +3,7 @@ package cloud115
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -30,7 +31,21 @@ const (
 	// ossTokenLifetime is how long an OSS token is used before it is
 	// refreshed; 115 issues tokens valid for an hour
 	ossTokenLifetime = 50 * time.Minute
+	// uploadTokenSalt salts the token of an upload init, as the 115
+	// driver's GenerateToken does
+	uploadTokenSalt = "Qclm8MGWUv59TnrR0XPg"
 )
+
+// uploadToken returns the token of an upload init as the 115 driver's
+// GenerateToken does, but for the app version the form states: 115 checks
+// the token against it, and the driver's own token hashes the version it
+// states itself, so a form stating another fails with "sig invalid".
+func uploadToken(userID int64, fileID, timeStamp, fileSize, signKey, signVal, version string) string {
+	user := strconv.FormatInt(userID, 10)
+	userMD5 := md5.Sum([]byte(user))
+	token := md5.Sum([]byte(uploadTokenSalt + fileID + fileSize + signKey + signVal + user + timeStamp + hex.EncodeToString(userMD5[:]) + version))
+	return hex.EncodeToString(token[:])
+}
 
 // proveFunc returns the upper case hex SHA1 of the byte range start-end
 // (inclusive) of the file being uploaded
@@ -80,7 +95,7 @@ func (f *Fs) rapidUpload(ctx context.Context, size int64, name, dirID, preID, fi
 				return false, err
 			}
 			form.Set("t", t.String())
-			form.Set("token", f.client.GenerateToken(fileID, preID, t.String(), sizeStr, signKey, signVal))
+			form.Set("token", uploadToken(f.client.UserID, fileID, t.String(), sizeStr, signKey, signVal, f.version))
 			if signKey != "" && signVal != "" {
 				form.Set("sign_key", signKey)
 				form.Set("sign_val", signVal)

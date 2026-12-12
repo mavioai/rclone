@@ -106,6 +106,7 @@ type Fs struct {
 	srv       *rest.Client // API client
 	uploadSrv *rest.Client // client for presigned upload and download URLs
 	pacer     *fs.Pacer
+	dlPacer   *fs.Pacer // paces the reads of download links, apart from API calls
 	dirCache  *dircache.DirCache
 	tokenMu   *sync.Mutex
 	token     string
@@ -150,6 +151,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		srv:       rest.NewClient(client).SetRoot(baseURL).SetErrorHandler(errorHandler),
 		uploadSrv: rest.NewClient(client),
 		pacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:   linkcache.NewDownloadPacer(ctx),
 		tokenMu:   new(sync.Mutex),
 		token:     opt.Token,
 		m:         m,
@@ -359,7 +361,7 @@ func (f *Fs) callAPI(ctx context.Context, method, apiPath string, params url.Val
 		resp = new(api.BaseResp)
 	}
 	relogged := false
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		token := f.getToken()
 		query := url.Values{}
 		for k, v := range params {
@@ -699,7 +701,7 @@ func (f *Fs) uploadPart(ctx context.Context, up *api.UploadResp, endpoint string
 			return err
 		}
 		expired := false
-		err = f.pacer.Call(func() (bool, error) {
+		err = f.pacer.CallContext(ctx, func() (bool, error) {
 			length := int64(len(chunk))
 			opts := rest.Opts{
 				Method:        "PUT",
@@ -999,7 +1001,7 @@ func (o *Object) download(ctx context.Context, rawURL string, options []fs.OpenO
 		},
 		Options: options,
 	}
-	err = o.fs.pacer.Call(func() (bool, error) {
+	err = o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		resp, err = o.fs.uploadSrv.Call(ctx, &opts)
 		return o.fs.shouldRetry(ctx, resp, err)
 	})

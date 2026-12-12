@@ -125,6 +125,7 @@ type Fs struct {
 	httpCl   *http.Client
 	dirCache *dircache.DirCache
 	pacer    *fs.Pacer
+	dlPacer  *fs.Pacer // paces the reads of download links, apart from API calls
 	dirInfo  *sync.Map // dir key => dirInfo
 }
 
@@ -231,7 +232,7 @@ func (f *Fs) shouldRetry(ctx context.Context, err error) (bool, error) {
 // call runs fn under the pacer retrying it if necessary
 func (f *Fs) call(ctx context.Context, fn func(opt weiyunsdkgo.RestyOption) error) error {
 	opt := withContext(ctx)
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		return f.shouldRetry(ctx, fn(opt))
 	})
 }
@@ -265,6 +266,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		client:  weiyunsdkgo.NewWeiYunClient().SetClient(&sdkHTTPClient),
 		httpCl:  httpCl,
 		pacer:   fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer: linkcache.NewDownloadPacer(ctx),
 		dirInfo: new(sync.Map),
 	}
 	f.client.SetOnCookieExpired(func(err error) {
@@ -463,7 +465,7 @@ func (f *Fs) CreateDir(ctx context.Context, pathID, leaf string) (dirID string, 
 	}
 	var folder *weiyunsdkgo.Folder
 	tries := 0
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		tries++
 		if tries > 1 {
 			// A previous attempt may have created the directory
@@ -900,7 +902,7 @@ func (o *Object) fetchLink(ctx context.Context) (*linkcache.Link, error) {
 // bound to
 func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []fs.OpenOption) (io.ReadCloser, error) {
 	var resp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL, nil)
 		if err != nil {
 			return false, err
@@ -1002,7 +1004,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 	// 1. Preupload - this calculates the block hashes and checks for
 	// a rapid upload. The file is overwritten if it exists.
 	var preData *weiyunsdkgo.PreUploadData
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		if _, err := data.Seek(0, io.SeekStart); err != nil {
 			return false, err
 		}
@@ -1083,7 +1085,7 @@ func (f *Fs) uploadChannels(ctx context.Context, preData *weiyunsdkgo.PreUploadD
 				return fmt.Errorf("weiyun: invalid upload channel offset %d", channel.Offset)
 			}
 			var upData *weiyunsdkgo.UploadPieceData
-			err := f.pacer.Call(func() (bool, error) {
+			err := f.pacer.CallContext(ctx, func() (bool, error) {
 				section := io.NewSectionReader(data, channel.Offset, int64(channel.Len))
 				var err error
 				upData, err = f.client.UploadFile(ctx, channel, preData.UploadAuthData, section)

@@ -213,6 +213,7 @@ type Fs struct {
 	tokenSrv     *rest.Client
 	uploadClient *http.Client
 	pacer        *fs.Pacer
+	dlPacer      *fs.Pacer // paces the reads of download links, apart from API calls
 	dirCache     *dircache.DirCache
 	driveID      string
 	m            configmap.Mapper
@@ -289,6 +290,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		tokenSrv:     rest.NewClient(client).SetErrorHandler(errorHandler),
 		uploadClient: client,
 		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:      linkcache.NewDownloadPacer(ctx),
 		tokenMu:      new(sync.Mutex),
 		refreshToken: opt.RefreshToken,
 		m:            m,
@@ -470,7 +472,7 @@ func (f *Fs) renewOnline(ctx context.Context) (*api.TokenResp, error) {
 		},
 	}
 	var resp api.TokenResp
-	err := f.pacer.Call(func() (bool, error) {
+	err := f.pacer.CallContext(ctx, func() (bool, error) {
 		httpResp, err := f.tokenSrv.CallJSON(ctx, &opts, nil, &resp)
 		return shouldRetryHTTP(ctx, httpResp, redactURLError(err))
 	})
@@ -504,7 +506,7 @@ func (f *Fs) renewLocal(ctx context.Context) (*api.TokenResp, error) {
 		Path:    "/oauth/access_token",
 	}
 	var resp api.TokenResp
-	err := f.pacer.Call(func() (bool, error) {
+	err := f.pacer.CallContext(ctx, func() (bool, error) {
 		httpResp, err := f.tokenSrv.CallJSON(ctx, &opts, tokenReq, &resp)
 		return shouldRetryHTTP(ctx, httpResp, err)
 	})
@@ -602,7 +604,7 @@ func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error, to
 
 // call makes an authorized API call under the pacer
 func (f *Fs) call(ctx context.Context, opts *rest.Opts, req, resp any) error {
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		token, err := f.ensureToken(ctx)
 		if err != nil {
 			return false, err
@@ -952,7 +954,7 @@ func (f *Fs) refreshUploadURLs(ctx context.Context, s *uploadSession) error {
 // uploadPart uploads one part, retrying and refreshing an expired
 // upload URL as needed.
 func (f *Fs) uploadPart(ctx context.Context, s *uploadSession, partNumber int, chunk []byte) error {
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		if s.expired || time.Since(s.fetched) > uploadURLLifetime {
 			if err := f.refreshUploadURLs(ctx, s); err != nil {
 				return false, err
@@ -1384,7 +1386,7 @@ func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []f
 		Options: options,
 	}
 	var httpResp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		var err error
 		httpResp, err = o.fs.srv.Call(ctx, &downloadOpts)
 		return shouldRetryHTTP(ctx, httpResp, err)

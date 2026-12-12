@@ -4,7 +4,10 @@
 // When a file has as many streams as it may, opening another closes the
 // stream of that file read least recently: players and browsers open
 // the next stream before they drop the last. When an account has as
-// many streams as it may, opening another waits for a slot.
+// many streams as it may, opening another waits for a slot. A stream
+// closed while it still opens has its opening canceled, and keeps its
+// account's slot until the opening returns, so that streams opening
+// never outnumber the account's slots.
 package connlimit
 
 import (
@@ -49,18 +52,23 @@ type Stream struct {
 	account  chan struct{}
 	lastRead atomic.Int64
 	once     sync.Once
+	fileOnce sync.Once
 	preempt  atomic.Bool
+	// cancel ends the opening of the stream.
+	cancel context.CancelFunc
 
 	mu     sync.Mutex
 	body   io.ReadCloser
 	closed bool
 }
 
-// Open takes a slot for file and for account, then calls open. The
-// slots are freed when the returned stream is closed or open fails.
-func (l *Limiter) Open(ctx context.Context, file, account string, open func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+// Open takes a slot for file and for account, then calls open with a
+// context that ends with ctx or when the stream is closed while it
+// opens. The slots are freed when the returned stream is closed or open
+// fails.
+func (l *Limiter) Open(ctx context.Context, file, account string, open func(context.Context) (io.ReadCloser, error)) (io.ReadCloser, error) {
 	if l == nil {
-		return open()
+		return open(ctx)
 	}
 	return l.OpenLimited(ctx, file, account, l.perFile, l.perAccount, open)
 }
@@ -68,11 +76,13 @@ func (l *Limiter) Open(ctx context.Context, file, account string, open func() (i
 // OpenLimited is Open with the limits of file and account given: those
 // of the storage serving them. The limits of an account are those of
 // its first stream.
-func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile, perAccount int, open func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile, perAccount int, open func(context.Context) (io.ReadCloser, error)) (io.ReadCloser, error) {
 	if l == nil || (perFile <= 0 && perAccount <= 0) {
-		return open()
+		return open(ctx)
 	}
-	s := &Stream{l: l, file: file, perFile: perFile}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s := &Stream{l: l, file: file, perFile: perFile, cancel: cancel}
 	s.lastRead.Store(time.Now().UnixNano())
 
 	if perFile > 0 {
@@ -112,9 +122,12 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 		}
 	}
 
-	body, err := open()
+	body, err := open(ctx)
 	if err != nil {
 		s.release()
+		if s.preempt.Load() {
+			return nil, ErrPreempted
+		}
 		return nil, err
 	}
 	s.mu.Lock()
@@ -122,6 +135,7 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 		// Preempted while opening
 		s.mu.Unlock()
 		_ = body.Close()
+		s.release()
 		return nil, ErrPreempted
 	}
 	s.body = body
@@ -159,38 +173,57 @@ func (s *Stream) Close() error {
 }
 
 // close frees the stream's slots and closes its body. A preempted
-// stream's reads fail from then on.
+// stream's reads fail from then on. A stream still opening has its
+// opening canceled and frees its account's slot once the opening
+// returns.
 func (s *Stream) close(preempted bool) error {
 	if preempted {
 		s.preempt.Store(true)
 	}
-	s.release()
 	s.mu.Lock()
 	body, closed := s.body, s.closed
 	s.closed = true
 	s.mu.Unlock()
-	if closed || body == nil {
+	if body == nil {
+		// Still opening: OpenLimited frees the slots when open returns.
+		s.releaseFile()
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return nil
+	}
+	s.release()
+	if closed {
 		return nil
 	}
 	return body.Close()
 }
 
+// release frees the stream's slots.
 func (s *Stream) release() {
 	s.once.Do(func() {
-		l := s.l
-		if s.perFile > 0 {
-			l.mu.Lock()
-			if streams := l.files[s.file]; streams != nil {
-				delete(streams, s)
-				if len(streams) == 0 {
-					delete(l.files, s.file)
-				}
-			}
-			l.mu.Unlock()
-		}
+		s.releaseFile()
 		if s.account != nil {
 			<-s.account
 		}
+	})
+}
+
+// releaseFile frees the stream's slot of its file.
+func (s *Stream) releaseFile() {
+	s.fileOnce.Do(func() {
+		if s.perFile <= 0 {
+			return
+		}
+		l := s.l
+		l.mu.Lock()
+		if streams := l.files[s.file]; streams != nil {
+			delete(streams, s)
+			if len(streams) == 0 {
+				delete(l.files, s.file)
+			}
+		}
+		l.mu.Unlock()
 	})
 }
 

@@ -196,6 +196,7 @@ type Fs struct {
 	client   *http.Client // for downloads
 	dirCache *dircache.DirCache
 	pacer    *fs.Pacer
+	dlPacer  *fs.Pacer // paces the reads of download links, apart from API calls
 
 	tokenMu   *sync.Mutex
 	token     *api.TokenResp
@@ -378,7 +379,7 @@ func (f *Fs) authCall(ctx context.Context, opts *rest.Opts, request, response an
 		headers[k] = v
 	}
 	opts.ExtraHeaders = headers
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		resp, err := callAPI(ctx, f.authSrv, opts, request, response)
 		return shouldRetryNoAuth(ctx, resp, err)
 	})
@@ -392,7 +393,7 @@ func (f *Fs) call(ctx context.Context, opts *rest.Opts, request, response any) (
 	}
 	action := getAction(opts.Method, rootURL+opts.Path)
 	extra := opts.ExtraHeaders
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		headers := f.baseHeaders()
 		for k, v := range extra {
 			headers[k] = v
@@ -748,6 +749,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		authSrv:   rest.NewClient(client).SetErrorHandler(errorHandler),
 		client:    client,
 		pacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:   linkcache.NewDownloadPacer(ctx),
 		tokenMu:   new(sync.Mutex),
 		captchaMu: new(sync.Mutex),
 		captcha:   make(map[string]string),
@@ -1124,7 +1126,7 @@ var errNotVisible = errors.New("item not visible in the listing yet")
 // to show up. It returns the matching file and the file called
 // leaf, if any, which isn't the matching file.
 func (f *Fs) waitForFile(ctx context.Context, dirID, leaf string, match func(*api.FileItem) bool) (item, conflict *api.FileItem, err error) {
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		item, conflict = nil, nil
 		_, err := f.listAll(ctx, dirID, func(it *api.FileItem) bool {
 			if it.IsDir() {
@@ -1382,7 +1384,7 @@ func (o *Object) download(ctx context.Context, link string, options []fs.OpenOpt
 	fs.FixRangeOption(options, o.size)
 	fs.OpenOptionAddHTTPHeaders(req.Header, options)
 	var res *http.Response
-	err = o.fs.pacer.Call(func() (bool, error) {
+	err = o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		res, err = o.fs.client.Do(req)
 		if err == nil && (res.StatusCode < 200 || res.StatusCode > 299) {
 			_ = res.Body.Close()
@@ -1553,7 +1555,7 @@ func (f *Fs) upload(ctx context.Context, in io.Reader, remote, name, dirID, gcid
 
 	// Wait for the server to complete the file
 	var fresh *api.FileItem
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		fresh, err = f.getFile(ctx, file.ID)
 		if err != nil {
 			return false, err

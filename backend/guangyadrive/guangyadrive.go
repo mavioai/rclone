@@ -149,6 +149,7 @@ type Fs struct {
 	srv          *rest.Client // for the drive API
 	rawSrv       *rest.Client // for OSS uploads and downloads
 	pacer        *fs.Pacer
+	dlPacer      *fs.Pacer // paces the reads of download links, apart from API calls
 	dirCache     *dircache.DirCache
 	tokenMu      *sync.Mutex // protects accessToken and refreshToken
 	accessToken  string
@@ -240,6 +241,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		srv:          srv,
 		rawSrv:       rest.NewClient(client).SetErrorHandler(rawErrorHandler),
 		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:      linkcache.NewDownloadPacer(ctx),
 		tokenMu:      new(sync.Mutex),
 		accessToken:  opt.AccessToken,
 		refreshToken: opt.RefreshToken,
@@ -334,7 +336,7 @@ func (f *Fs) renewToken(ctx context.Context, oldToken string) error {
 		Path:   "/v1/auth/token",
 	}
 	var out api.TokenResp
-	err := f.pacer.Call(func() (bool, error) {
+	err := f.pacer.CallContext(ctx, func() (bool, error) {
 		out = api.TokenResp{}
 		resp, err := f.accountSrv.CallJSON(ctx, &opts, body, &out)
 		return f.shouldRetry(ctx, resp, err)
@@ -381,7 +383,7 @@ func (f *Fs) postAPI(ctx context.Context, apiPath string, reqBody any, out any) 
 		Path:   apiPath,
 	}
 	renewed := false
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		token := f.getAccessToken()
 		opts.ExtraHeaders = map[string]string{
 			"Authorization": "Bearer " + token,
@@ -878,7 +880,7 @@ func (t *ossTarget) sign(method, contentMD5, contentType, date, subResource stri
 // body is the request body which is re-read on each retry.
 func (f *Fs) ossCall(ctx context.Context, t *ossTarget, method, subResource, contentType string, body []byte, result any) (*http.Response, error) {
 	var resp *http.Response
-	err := f.pacer.Call(func() (bool, error) {
+	err := f.pacer.CallContext(ctx, func() (bool, error) {
 		date := time.Now().UTC().Format(http.TimeFormat)
 		size := int64(len(body))
 		opts := rest.Opts{
@@ -1347,7 +1349,7 @@ func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []f
 		Options: options,
 	}
 	var httpResp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		var err error
 		httpResp, err = o.fs.rawSrv.Call(ctx, &opts)
 		return o.fs.shouldRetry(ctx, httpResp, err)

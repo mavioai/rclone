@@ -58,6 +58,7 @@ func newLinkTestFs(s *linkServer) *Fs {
 		srv:       rest.NewClient(s.Client()).SetRoot(s.URL).SetErrorHandler(errorHandler),
 		client:    s.Client(),
 		pacer:     fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer:   fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		tokenMu:   new(sync.Mutex),
 		captchaMu: new(sync.Mutex),
 		captcha:   make(map[string]string),

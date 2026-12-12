@@ -88,7 +88,7 @@ func (f *Fs) rapidUpload(ctx context.Context, size int64, name, dirID, preID, fi
 	signKey, signVal := "", ""
 	for round := 0; ; round++ {
 		var result driver115.UploadInitResp
-		err = f.pacer.Call(func() (bool, error) {
+		err = f.pacer.CallContext(ctx, func() (bool, error) {
 			t := driver115.NowMilli()
 			token, err := ecdh.EncodeToken(t.ToInt64())
 			if err != nil {
@@ -344,7 +344,7 @@ func (f *Fs) ossUpload(ctx context.Context, params *driver115.UploadOSSParams, i
 			return nil, fmt.Errorf("failed to read file: %w", err)
 		}
 		var body []byte
-		err = f.pacer.Call(func() (bool, error) {
+		err = f.pacer.CallContext(ctx, func() (bool, error) {
 			body = nil
 			err := b.bucket.PutObject(params.Object, bytes.NewReader(buf), b.options(ctx, params, oss.CallbackResult(&body))...)
 			return f.shouldRetry(ctx, nil, err)
@@ -393,7 +393,7 @@ func (f *Fs) ossUploadParts(ctx context.Context, b *ossBucket, imur oss.Initiate
 			return nil, err
 		}
 		var part oss.UploadPart
-		err := f.pacer.Call(func() (bool, error) {
+		err := f.pacer.CallContext(ctx, func() (bool, error) {
 			var err error
 			part, err = b.bucket.UploadPart(imur, bytes.NewReader(chunk), int64(len(chunk)), number, b.options(ctx, params)...)
 			return f.shouldRetry(ctx, nil, err)
@@ -408,7 +408,7 @@ func (f *Fs) ossUploadParts(ctx context.Context, b *ossBucket, imur oss.Initiate
 		return nil, err
 	}
 	var body []byte
-	err := f.pacer.Call(func() (bool, error) {
+	err := f.pacer.CallContext(ctx, func() (bool, error) {
 		body = nil
 		_, err := b.bucket.CompleteMultipartUpload(imur, parts, b.options(ctx, params, oss.CallbackResult(&body))...)
 		return f.shouldRetry(ctx, nil, err)

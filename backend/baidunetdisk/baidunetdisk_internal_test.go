@@ -82,6 +82,7 @@ func newTestFs(t *testing.T, s *linkServer) *Fs {
 		httpCl:      s.Client(),
 		noRedirCl:   &noRedir,
 		pacer:       fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		accessToken: "token",
 	}
 }

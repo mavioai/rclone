@@ -57,6 +57,7 @@ func newTestFs(t *testing.T, s *linkServer) *Fs {
 		name:        t.Name(),
 		srv:         rest.NewClient(s.Client()).SetRoot(s.URL).SetErrorHandler(errorHandler),
 		pacer:       fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		tokenMu:     new(sync.Mutex),
 		accessToken: "token",
 		tokenExpiry: time.Now().Add(time.Hour),

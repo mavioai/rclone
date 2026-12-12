@@ -94,7 +94,7 @@ func (f *Fs) uploadToS3(ctx context.Context, in io.Reader, remote string, size i
 	noRetry := func(o *s3.Options) {
 		o.RetryMaxAttempts = 1
 	}
-	err := f.pacer.CallNoRetry(func() (bool, error) {
+	err := f.pacer.CallNoRetryContext(ctx, func() (bool, error) {
 		_, err := client.PutObject(ctx, req, noRetry)
 		return shouldRetryNoAuth(ctx, nil, err)
 	})
@@ -176,7 +176,7 @@ func (f *Fs) newChunkWriter(ctx context.Context, remote string, size int64, p *a
 		Key:    &p.Key,
 	}
 	applyUploadOptions(options, &req.CacheControl, &req.ContentDisposition, &req.ContentEncoding, &req.ContentType)
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		w.mOut, err = w.client.CreateMultipartUpload(ctx, req)
 		return shouldRetryNoAuth(ctx, nil, err)
 	})
@@ -289,7 +289,7 @@ func (w *chunkWriter) WriteChunk(ctx context.Context, chunkNumber int32, reader 
 
 	partNumber := chunkNumber + 1
 	var res *s3.UploadPartOutput
-	err = w.f.pacer.Call(func() (bool, error) {
+	err = w.f.pacer.CallContext(ctx, func() (bool, error) {
 		// Discover the size by seeking to the end
 		currentChunkSize, err = reader.Seek(0, io.SeekEnd)
 		if err != nil {
@@ -332,7 +332,7 @@ func (w *chunkWriter) WriteChunk(ctx context.Context, chunkNumber int32, reader 
 
 // Abort the multipart upload
 func (w *chunkWriter) Abort(ctx context.Context) (err error) {
-	err = w.f.pacer.Call(func() (bool, error) {
+	err = w.f.pacer.CallContext(ctx, func() (bool, error) {
 		_, err = w.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
 			Bucket:   w.mOut.Bucket,
 			Key:      w.mOut.Key,
@@ -353,7 +353,7 @@ func (w *chunkWriter) Close(ctx context.Context) (err error) {
 	sort.Slice(w.completedParts, func(i, j int) bool {
 		return *w.completedParts[i].PartNumber < *w.completedParts[j].PartNumber
 	})
-	err = w.f.pacer.Call(func() (bool, error) {
+	err = w.f.pacer.CallContext(ctx, func() (bool, error) {
 		_, err = w.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 			Bucket:   w.mOut.Bucket,
 			Key:      w.mOut.Key,

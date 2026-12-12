@@ -22,8 +22,8 @@ func (b *body) Close() error {
 	return nil
 }
 
-func opener(b *body) func() (io.ReadCloser, error) {
-	return func() (io.ReadCloser, error) { return b, nil }
+func opener(b *body) func(context.Context) (io.ReadCloser, error) {
+	return func(context.Context) (io.ReadCloser, error) { return b, nil }
 }
 
 func newBody() *body {
@@ -110,7 +110,7 @@ func TestAccountWaits(t *testing.T) {
 
 func TestFailedOpenFreesSlots(t *testing.T) {
 	l := New(1, 1)
-	_, err := l.Open(context.Background(), "f", "a", func() (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF })
+	_, err := l.Open(context.Background(), "f", "a", func(context.Context) (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF })
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Equal(t, 0, l.Streams("f"))
 	s, err := l.Open(context.Background(), "f", "a", opener(newBody()))
@@ -136,5 +136,41 @@ func TestOpenLimited(t *testing.T) {
 	for _, s := range []io.Closer{s1, s2, s3} {
 		require.NoError(t, s.Close())
 	}
+	assert.Equal(t, 0, l.Streams("f"))
+}
+
+func TestPreemptWhileOpening(t *testing.T) {
+	// A stream preempted while it opens has its opening canceled, and
+	// keeps its account's slot until the opening returns.
+	l := New(1, 1)
+	ctx := context.Background()
+	opening := make(chan struct{})
+	release := make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		_, err := l.Open(ctx, "f", "a", func(ctx context.Context) (io.ReadCloser, error) {
+			close(opening)
+			<-ctx.Done()
+			<-release
+			return nil, ctx.Err()
+		})
+		first <- err
+	}()
+	<-opening
+	second := make(chan io.ReadCloser, 1)
+	go func() {
+		s, err := l.Open(ctx, "f", "a", opener(newBody()))
+		assert.NoError(t, err)
+		second <- s
+	}()
+	select {
+	case <-second:
+		t.Fatal("opened while the account's slot was still held by a stream opening")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	assert.ErrorIs(t, <-first, ErrPreempted)
+	s := <-second
+	require.NoError(t, s.Close())
 	assert.Equal(t, 0, l.Streams("f"))
 }

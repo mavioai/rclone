@@ -20,9 +20,10 @@ import (
 
 func newTestFs(t *testing.T, client *http.Client) *Fs {
 	return &Fs{
-		name:  t.Name(),
-		pacer: fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
-		srv:   rest.NewClient(client),
+		name:    t.Name(),
+		pacer:   fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer: fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		srv:     rest.NewClient(client),
 	}
 }
 

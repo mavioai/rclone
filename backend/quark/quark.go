@@ -121,6 +121,7 @@ type Fs struct {
 	rawSrv    *rest.Client // for OSS uploads and downloads
 	dirCache  *dircache.DirCache
 	pacer     *fs.Pacer
+	dlPacer   *fs.Pacer // paces the reads of download links, apart from API calls
 	m         configmap.Mapper
 	cookieMu  *sync.Mutex // protects cookie
 	cookie    string
@@ -274,7 +275,7 @@ func (f *Fs) request(ctx context.Context, opts *rest.Opts, reqBody, respObj any)
 	if respObj == nil {
 		respObj = new(api.Resp)
 	}
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		resp, err := f.callOnce(ctx, opts, reqBody, respObj)
 		return f.shouldRetry(ctx, resp, err)
 	})
@@ -283,7 +284,7 @@ func (f *Fs) request(ctx context.Context, opts *rest.Opts, reqBody, respObj any)
 // requestNoRetry makes a call to the Quark API which must not be
 // retried as it isn't idempotent
 func (f *Fs) requestNoRetry(ctx context.Context, opts *rest.Opts, reqBody, respObj any) error {
-	return f.pacer.CallNoRetry(func() (bool, error) {
+	return f.pacer.CallNoRetryContext(ctx, func() (bool, error) {
 		resp, err := f.callOnce(ctx, opts, reqBody, respObj)
 		return f.shouldRetry(ctx, resp, err)
 	})
@@ -332,6 +333,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		srv:       rest.NewClient(httpCl).SetRoot(apiEndpoint).SetErrorHandler(errorHandler),
 		rawSrv:    rest.NewClient(httpCl).SetErrorHandler(rawErrorHandler),
 		pacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:   linkcache.NewDownloadPacer(ctx),
 		m:         m,
 		cookieMu:  new(sync.Mutex),
 	}
@@ -899,7 +901,7 @@ func (o *Object) fetchLink(ctx context.Context) (*linkcache.Link, error) {
 	// The download URL is signed for the cookie used to fetch it so
 	// use the same cookie to download
 	var cookieSnapshot string
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.pacer.CallContext(ctx, func() (bool, error) {
 		cookieSnapshot = o.fs.getCookie()
 		resp, err := o.fs.callOnce(ctx, &opts, reqBody, &downResp)
 		return o.fs.shouldRetry(ctx, resp, err)
@@ -950,7 +952,7 @@ func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []f
 		ExtraHeaders: headers,
 	}
 	var resp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		var err error
 		resp, err = o.fs.rawSrv.Call(ctx, &dlOpts)
 		return o.fs.shouldRetry(ctx, resp, err)
@@ -1231,7 +1233,7 @@ func (f *Fs) uploadAuth(ctx context.Context, pre *api.UpPreResp, authMeta string
 // uploadPart uploads a single part retrying it if necessary
 func (f *Fs) uploadPart(ctx context.Context, target *uploadTarget, pre *api.UpPreResp, mimeType string, partNumber int, chunk []byte) (etag string, err error) {
 	subResource := fmt.Sprintf("partNumber=%d&uploadId=%s", partNumber, pre.Data.UploadID)
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		timeStr := time.Now().UTC().Format(http.TimeFormat)
 		authMeta := fmt.Sprintf("PUT\n\n%s\n%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?%s",
 			mimeType, timeStr, timeStr, ossUserAgent, pre.Data.Bucket, pre.Data.ObjKey, subResource)
@@ -1286,7 +1288,7 @@ func (f *Fs) commitUpload(ctx context.Context, target *uploadTarget, pre *api.Up
 	}
 	callbackB64 := base64.StdEncoding.EncodeToString(callbackBytes)
 
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		timeStr := time.Now().UTC().Format(http.TimeFormat)
 		commitMeta := fmt.Sprintf("POST\n%s\napplication/xml\n%s\nx-oss-callback:%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?uploadId=%s",
 			contentMD5, timeStr, callbackB64, timeStr, ossUserAgent, pre.Data.Bucket, pre.Data.ObjKey, pre.Data.UploadID)

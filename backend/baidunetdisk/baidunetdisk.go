@@ -158,8 +158,9 @@ type Fs struct {
 	httpCl    *http.Client
 	noRedirCl *http.Client
 	pacer     *fs.Pacer
-	vipType   int   // 0 normal user, 1 vip, 2 svip
-	uk        int64 // user ID of the account
+	dlPacer   *fs.Pacer // paces the reads of download links, apart from API calls
+	vipType   int       // 0 normal user, 1 vip, 2 svip
+	uk        int64     // user ID of the account
 
 	tokenMu      sync.Mutex // protects accessToken and opt.RefreshToken
 	accessToken  string
@@ -300,7 +301,7 @@ func (f *Fs) callOnce(ctx context.Context, opts *rest.Opts, token string, result
 // call makes an API call under the pacer. If form is not nil it is
 // sent as an application/x-www-form-urlencoded body.
 func (f *Fs) call(ctx context.Context, opts *rest.Opts, form url.Values, result any) (resp *http.Response, err error) {
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		if form != nil {
 			opts.Body = strings.NewReader(form.Encode())
 			opts.ContentType = "application/x-www-form-urlencoded"
@@ -376,6 +377,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		httpCl:       httpCl,
 		noRedirCl:    noRedirClient,
 		pacer:        fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer:      linkcache.NewDownloadPacer(ctx),
 		refreshToken: opt.RefreshToken,
 	}
 
@@ -390,7 +392,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	}).Fill(ctx, f)
 
 	// Initial token refresh
-	err = f.pacer.Call(func() (bool, error) {
+	err = f.pacer.CallContext(ctx, func() (bool, error) {
 		err := f.refreshAccessToken(ctx, "")
 		if fserrors.ContextError(ctx, &err) {
 			return false, err
@@ -843,7 +845,7 @@ func (o *Object) fetchLink(ctx context.Context) (*linkcache.Link, error) {
 
 	// Resolve the redirect location
 	finalURL := dlinkWithToken
-	err = o.fs.pacer.Call(func() (bool, error) {
+	err = o.fs.pacer.CallContext(ctx, func() (bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, dlinkWithToken, nil)
 		if err != nil {
 			return false, err
@@ -871,7 +873,7 @@ func (o *Object) fetchLink(ctx context.Context) (*linkcache.Link, error) {
 // openLink reads the object from link
 func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []fs.OpenOption) (io.ReadCloser, error) {
 	var resp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL, nil)
 		if err != nil {
 			return false, err
@@ -978,7 +980,7 @@ func (f *Fs) uploadBlock(ctx context.Context, fullPath, uploadID string, partseq
 	params.Set("path", fullPath)
 	params.Set("uploadid", uploadID)
 	params.Set("partseq", strconv.Itoa(partseq))
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		opts := rest.Opts{
 			Method:               http.MethodPost,
 			RootURL:              uploadAPI,

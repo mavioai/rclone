@@ -21,6 +21,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/lib/http/serve"
+	"github.com/rclone/rclone/lib/pacer"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -271,4 +272,20 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// Pacing of reads of download links. A storage counts the calls of its
+// API, not the reads of the links it hands out, which its CDN serves:
+// backends pace those reads with a pacer of their own, so that reading
+// takes no turns from the API calls, listings and uploads, and backs off
+// only when the reads themselves fail.
+const (
+	downloadMinSleep = 10 * time.Millisecond
+	downloadMaxSleep = 2 * time.Second
+)
+
+// NewDownloadPacer returns the pacer of a remote's reads of download
+// links.
+func NewDownloadPacer(ctx context.Context) *fs.Pacer {
+	return fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(downloadMinSleep), pacer.MaxSleep(downloadMaxSleep), pacer.DecayConstant(2)))
 }

@@ -98,6 +98,7 @@ func newTestFs(t *testing.T, handler http.HandlerFunc) *Fs {
 		opt:         Options{PageSize: 2, Enc: encoder.Standard},
 		srv:         rest.NewClient(srv.Client()).SetRoot(srv.URL).SetErrorHandler(errorHandler),
 		pacer:       fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer:     fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		tokenMu:     new(sync.Mutex),
 		accessToken: "token",
 	}

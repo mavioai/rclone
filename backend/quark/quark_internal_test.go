@@ -62,6 +62,7 @@ func newLinkTestFs(t *testing.T, s *linkServer) *Fs {
 		srv:       rest.NewClient(s.Client()).SetRoot(s.URL).SetErrorHandler(errorHandler),
 		rawSrv:    rest.NewClient(s.Client()).SetErrorHandler(rawErrorHandler),
 		pacer:     fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer:   fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		cookieMu:  new(sync.Mutex),
 		cookie:    "__puus=x",
 		referer:   "ref",

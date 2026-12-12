@@ -106,7 +106,11 @@ func ObjectWith(w http.ResponseWriter, r *http.Request, o fs.Object, open OpenFu
 
 	file, err := open(r.Context(), options...)
 	if err != nil {
-		fs.Debugf(o, "Get request open error: %v", err)
+		if r.Context().Err() != nil {
+			fs.Debugf(o, "Get request open error: %v", err)
+		} else {
+			fs.Errorf(o, "Get request open error: %v", err)
+		}
 		w.Header().Del("Content-Length")
 		w.Header().Del("Content-Range")
 		WriteError(w, err)

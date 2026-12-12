@@ -1,6 +1,7 @@
 package pacer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -477,4 +478,38 @@ func TestIsRetryAfter_False(t *testing.T) {
 	if _, ok := IsRetryAfter(errors.New("other")); ok {
 		t.Error("IsRetryAfter = true for non-retry error, want false")
 	}
+}
+
+func TestCallContextGivesUpWaiting(t *testing.T) {
+	p := New(CalculatorOption(NewDefault(MinSleep(time.Hour), MaxSleep(time.Hour))))
+	// The first call takes the token, which comes back in an hour.
+	assert.NoError(t, p.CallContext(context.Background(), func() (bool, error) { return false, nil }))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	called := false
+	err := p.CallContext(ctx, func() (bool, error) { called = true; return false, nil })
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, called, "the call ran after its context ended")
+}
+
+func TestCallContextStopsRetrying(t *testing.T) {
+	p := New(RetriesOption(10), CalculatorOption(NewDefault(MinSleep(time.Millisecond), MaxSleep(time.Hour))))
+	ctx, cancel := context.WithCancel(context.Background())
+	tries := 0
+	err := p.CallContext(ctx, func() (bool, error) {
+		tries++
+		cancel()
+		return true, errors.New("try again")
+	})
+	assert.Error(t, err)
+	assert.Equal(t, 1, tries)
+}
+
+func TestCallContextMaxConnectionsRecursive(t *testing.T) {
+	p := New(MaxConnectionsOption(1), CalculatorOption(NewDefault(MinSleep(1*time.Millisecond), MaxSleep(2*time.Millisecond))))
+	ctx := context.Background()
+	err := p.CallContext(ctx, func() (bool, error) {
+		return false, p.CallContext(ctx, func() (bool, error) { return false, nil })
+	})
+	assert.NoError(t, err)
 }

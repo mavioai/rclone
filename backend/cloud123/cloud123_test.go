@@ -57,6 +57,7 @@ func newTestFs(t *testing.T, handler http.HandlerFunc) *Fs {
 		opt:     Options{RootFolderID: "0", Enc: encoder.Standard},
 		srv:     rest.NewClient(srv.Client()).SetRoot(srv.URL).SetErrorHandler(errorHandler),
 		pacer:   fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer: fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 		tokenMu: new(sync.Mutex),
 		token:   "token",
 	}

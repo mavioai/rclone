@@ -140,7 +140,7 @@ func (s *Server) open(ctx context.Context, o fs.Object, options []fs.OpenOption)
 	storage := storageOf(o.Fs())
 	perFile := streamLimit(s.opt.ServeMaxFileStreams, storage.Features().MaxFileStreams)
 	perAccount := streamLimit(s.opt.ServeMaxStreams, storage.Features().MaxStreams)
-	return s.limits.OpenLimited(ctx, file, storage.Name(), perFile, perAccount, func() (io.ReadCloser, error) {
+	return s.limits.OpenLimited(ctx, file, storage.Name(), perFile, perAccount, func(ctx context.Context) (io.ReadCloser, error) {
 		return o.Open(ctx, options...)
 	})
 }

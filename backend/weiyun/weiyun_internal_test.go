@@ -41,9 +41,10 @@ func TestOpenLink(t *testing.T) {
 	}))
 	defer ts.Close()
 	f := &Fs{
-		name:   t.Name(),
-		httpCl: ts.Client(),
-		pacer:  fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		name:    t.Name(),
+		httpCl:  ts.Client(),
+		pacer:   fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
+		dlPacer: fs.NewPacer(context.Background(), pacer.NewDefault(pacer.MinSleep(time.Millisecond), pacer.MaxSleep(time.Millisecond))),
 	}
 	o := &Object{fs: f, remote: "a.mkv", id: "id", size: 7}
 

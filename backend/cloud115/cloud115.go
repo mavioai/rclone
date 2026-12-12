@@ -157,6 +157,7 @@ type Fs struct {
 	client   *driver115.Pan115Client
 	dirCache *dircache.DirCache
 	pacer    *fs.Pacer
+	dlPacer  *fs.Pacer    // paces the reads of download links, apart from API calls
 	srv      *rest.Client // client for download URLs
 	version  string       // version of 115's browser the client claims
 }
@@ -420,6 +421,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		opt:     *opt,
 		client:  client,
 		pacer:   fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
+		dlPacer: linkcache.NewDownloadPacer(ctx),
 		srv:     rest.NewClient(httpClient),
 		version: version,
 	}
@@ -512,7 +514,7 @@ func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (b
 
 // call runs a 115 driver call through the pacer
 func (f *Fs) call(ctx context.Context, fn func() error) error {
-	return f.pacer.Call(func() (bool, error) {
+	return f.pacer.CallContext(ctx, func() (bool, error) {
 		err := fn()
 		return f.shouldRetry(ctx, responseOf(err), err)
 	})
@@ -952,7 +954,7 @@ func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []f
 		Options:      options,
 	}
 	var resp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
+	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		var err error
 		resp, err = o.fs.srv.Call(ctx, &opts)
 		return o.fs.shouldRetry(ctx, resp, err)

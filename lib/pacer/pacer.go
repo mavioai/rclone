@@ -2,6 +2,7 @@
 package pacer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -155,6 +156,16 @@ func (p *Pacer) ModifyCalculator(f func(Calculator)) {
 //
 // This waits for the pacer token
 func (p *Pacer) beginCall(limitConnections bool) {
+	_ = p.beginCallContext(context.Background(), limitConnections)
+}
+
+// beginCallContext is beginCall giving up when ctx ends, before it
+// takes the pacer token, or the connection token: a caller that went
+// away while it waited takes no turn from those behind it.
+func (p *Pacer) beginCallContext(ctx context.Context, limitConnections bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// pacer starts with a token in and whenever we take one out
 	// XXX ms later we put another in.  We could do this with a
 	// Ticker more accurately, but then we'd have to work out how
@@ -165,7 +176,11 @@ func (p *Pacer) beginCall(limitConnections bool) {
 	p.mu.Unlock()
 
 	if sleepTime > 0 {
-		<-p.pacer
+		select {
+		case <-p.pacer:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 
 		// Re-read the sleep time as it may be stale
 		// after waiting for the pacer token
@@ -181,8 +196,13 @@ func (p *Pacer) beginCall(limitConnections bool) {
 	}
 
 	if limitConnections {
-		<-p.connTokens
+		select {
+		case <-p.connTokens:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	return nil
 }
 
 // endCall implements the pacing algorithm
@@ -208,8 +228,8 @@ func (p *Pacer) endCall(retry bool, err error, limitConnections bool) {
 //
 // This detects the pacer being called reentrantly.
 //
-// This looks for Pacer.call in the call stack and returns true if it
-// is found.
+// This looks for Pacer.run in the call stack: a call made within
+// another's takes no connection token.
 //
 // Ideally we would do this by passing a context about but there are
 // an awful lot of Pacer calls!
@@ -218,13 +238,25 @@ func (p *Pacer) endCall(retry bool, err error, limitConnections bool) {
 // configuration so adding a bit of extra slowdown here is not a
 // problem.
 func (p *Pacer) call(fn Paced, retries int) (err error) {
+	return p.run(context.Background(), fn, retries, p.maxConnections > 0 && !caller.Present("(*Pacer).run"))
+}
+
+// callContext is call giving up when ctx ends before a try starts.
+func (p *Pacer) callContext(ctx context.Context, fn Paced, retries int) (err error) {
+	return p.run(ctx, fn, retries, p.maxConnections > 0 && !caller.Present("(*Pacer).run"))
+}
+
+// run makes the tries of a call; limitConnections takes a connection
+// token for each, which a call made within another's does not.
+func (p *Pacer) run(ctx context.Context, fn Paced, retries int, limitConnections bool) (err error) {
 	var retry bool
-	limitConnections := false
-	if p.maxConnections > 0 && !caller.Present("(*Pacer).call") {
-		limitConnections = true
-	}
 	for i := 1; i <= retries; i++ {
-		p.beginCall(limitConnections)
+		if cerr := p.beginCallContext(ctx, limitConnections); cerr != nil {
+			if err == nil {
+				err = cerr
+			}
+			return err
+		}
 		retry, err = p.invoker(i, retries, fn)
 		p.endCall(retry, err, limitConnections)
 		if !retry {
@@ -245,6 +277,22 @@ func (p *Pacer) Call(fn Paced) (err error) {
 	retries := p.retries
 	p.mu.Unlock()
 	return p.call(fn, retries)
+}
+
+// CallContext is Call giving up once ctx ends: a call waiting for its
+// turn, or for its next try, returns ctx's error instead of taking a
+// turn from the calls behind it.
+func (p *Pacer) CallContext(ctx context.Context, fn Paced) error {
+	p.mu.Lock()
+	retries := p.retries
+	p.mu.Unlock()
+	return p.callContext(ctx, fn, retries)
+}
+
+// CallNoRetryContext is CallNoRetry giving up once ctx ends before its
+// turn.
+func (p *Pacer) CallNoRetryContext(ctx context.Context, fn Paced) error {
+	return p.callContext(ctx, fn, 1)
 }
 
 // CallNoRetry paces the remote operations to not exceed the limits

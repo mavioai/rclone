@@ -48,7 +48,7 @@ Per-backend reference documentation, including every option, is in `docs/content
 
 | Provider | Backend (`type`) | Aliases | Login |
 | :--- | :--- | :--- | :--- |
-| **115 Cloud** | `cloud115` | `115`, `115drive` | ① Cookie (`UID`, `CID`, `SEID`, `KID`)<br>② QR code login in `rclone config` (`qrcode_source` selects the device type) |
+| **115 Cloud** | `cloud115` | `115`, `115drive` | ① Cookie (`UID`, `CID`, `SEID`, `KID`)<br>② QR code login in `rclone config`, which asks for the device type (`qrcode_source`) |
 | **123 Cloud** | `cloud123` | `123`, `123cloud`, `123drive` | ① Phone/email and password<br>② Token (`token`), renewed by logging in again |
 | **GuangYa Drive** | `guangyadrive` | `guangya`, `guangyacloud` | Refresh token (`refresh_token`), renewed automatically |
 | **Xunlei Drive** | `thunder` | `xunlei`, `thunderdrive` | ① Username and password (as an Android client)<br>② Refresh token |
@@ -90,7 +90,7 @@ Per-backend reference documentation, including every option, is in `docs/content
 ---
 
 ### 3.4 115 Cloud (`cloud115`)
-* **Authentication**: paste a cookie, or log in by scanning the QR code shown by `rclone config`. The resulting cookie is saved and the one-time `qrcode_token` cleared. `qrcode_source` (default `tv`) selects the device type; 115 allows one session per device type, so logging in signs out other sessions of that type.
+* **Authentication**: paste a cookie, or log in by scanning the QR code shown by `rclone config`. The resulting cookie is saved and the one-time `qrcode_token` cleared. The QR code login first asks which device type to log in as, defaulting to `qrcode_source` (default `tv`), and saves the choice there; 115 allows one session per device type, so logging in signs out other sessions of that type.
 * **Uploads**: 115 needs the SHA1 of the whole file and of its first 128 KiB, and may ask for the SHA1 of a range it chooses. If the source provides SHA1 and can be read by range, the file streams; otherwise it is spooled to a temporary file while hashing. Files up to `chunk_size` (default 16 MiB) go to Aliyun OSS in one request, larger files as a multipart upload; each part is retried and the OSS token is refreshed every 50 minutes.
 * **Rapid upload**: tried first, answering range proofs (up to three rounds); also `rclone backend rapid-upload` with `115://name|size|sha1|block_sha1` links.
 * **Offline download**: `addurl`, `tasks`, `deltask`, `cleartasks` backend commands and the RC operations in §6.4.

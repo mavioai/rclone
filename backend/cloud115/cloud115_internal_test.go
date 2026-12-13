@@ -11,6 +11,7 @@ import (
 
 	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/lib/linkcache"
 	"github.com/rclone/rclone/lib/pacer"
 	"github.com/rclone/rclone/lib/rest"
@@ -148,4 +149,67 @@ func TestUploadToken(t *testing.T) {
 	driverToken := client.GenerateToken(args[0], args[1], args[2], args[3], args[4], args[5])
 	assert.Equal(t, driverToken, uploadToken(client.UserID, args[0], args[2], args[3], args[4], args[5], "27.0.5.7"))
 	assert.NotEqual(t, driverToken, uploadToken(client.UserID, args[0], args[2], args[3], args[4], args[5], "36.0.1"))
+}
+
+// The QR code login asks which client to log in as, defaulting to the
+// configured one, and refuses a client it does not know.
+func TestConfigAsksClient(t *testing.T) {
+	ctx := context.Background()
+	m := configmap.Simple{"qrcode_source": "alipaymini"}
+
+	out, err := Config(ctx, "115", m, fs.ConfigIn{State: "qr_start", Result: "true"})
+	require.NoError(t, err)
+	require.NotNil(t, out.Option)
+	assert.Equal(t, "qr_source", out.State)
+	assert.True(t, out.Option.Exclusive)
+	assert.Equal(t, "alipaymini", out.Option.Default)
+	assert.Len(t, out.Option.Examples, len(qrSources))
+
+	out, err = Config(ctx, "115", configmap.Simple{}, fs.ConfigIn{State: "qr_start", Result: "true"})
+	require.NoError(t, err)
+	assert.Equal(t, "tv", out.Option.Default)
+
+	_, err = Config(ctx, "115", m, fs.ConfigIn{State: "qr_source", Result: "fridge"})
+	assert.Error(t, err)
+	assert.Equal(t, "alipaymini", m["qrcode_source"])
+
+	out, err = Config(ctx, "115", m, fs.ConfigIn{State: "qr_start", Result: "false"})
+	require.NoError(t, err)
+	assert.Nil(t, out)
+}
+
+// A download turned away for the file's connections ("115 pmt 3-2") is
+// tried again with the same link, and when the file stays busy fails as
+// 429, which neither refuses the link nor the file.
+func TestOpenLinkConnLimited(t *testing.T) {
+	var busy atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if busy.Add(-1) >= 0 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"status":403,"message":"115 pmt 3-2"}`)
+			return
+		}
+		_, _ = io.WriteString(w, "content")
+	}))
+	defer ts.Close()
+	f := newTestFs(t, ts.Client())
+	f.dlPacer.SetRetries(3)
+	o := &Object{fs: f, remote: "a.mkv", pickCode: "pc", size: 7, sha1: "sha1"}
+	link := &linkcache.Link{URL: ts.URL}
+
+	busy.Store(2)
+	in, err := o.openLink(context.Background(), link, nil)
+	require.NoError(t, err)
+	data, err := io.ReadAll(in)
+	require.NoError(t, err)
+	require.NoError(t, in.Close())
+	assert.Equal(t, "content", string(data))
+
+	busy.Store(10)
+	_, err = o.openLink(context.Background(), link, nil)
+	require.Error(t, err)
+	var de *downloadError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, http.StatusTooManyRequests, de.HTTPStatusCode())
+	assert.False(t, linkcache.Refused(err))
 }

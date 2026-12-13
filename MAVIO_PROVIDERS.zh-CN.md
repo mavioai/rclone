@@ -48,7 +48,7 @@
 
 | 网盘 | 后端（`type`） | 别名 | 登录方式 |
 | :--- | :--- | :--- | :--- |
-| **115 网盘** | `cloud115` | `115`、`115drive` | ① Cookie（`UID`、`CID`、`SEID`、`KID`）<br>② 在 `rclone config` 中扫码登录（`qrcode_source` 选择设备类型） |
+| **115 网盘** | `cloud115` | `115`、`115drive` | ① Cookie（`UID`、`CID`、`SEID`、`KID`）<br>② 在 `rclone config` 中扫码登录，登录时选择设备类型（`qrcode_source`） |
 | **123 云盘** | `cloud123` | `123`、`123cloud`、`123drive` | ① 手机号/邮箱和密码<br>② 令牌（`token`），过期后重新登录续期 |
 | **光鸭云盘** | `guangyadrive` | `guangya`、`guangyacloud` | 刷新令牌（`refresh_token`），自动续期 |
 | **迅雷云盘** | `thunder` | `xunlei`、`thunderdrive` | ① 用户名和密码（以 Android 客户端身份登录）<br>② 刷新令牌 |
@@ -90,7 +90,7 @@
 ---
 
 ### 3.4 115 网盘（`cloud115`）
-* **认证**：粘贴 Cookie，或在 `rclone config` 中扫描显示的二维码登录。登录得到的 Cookie 会被保存，一次性的 `qrcode_token` 会被清除。`qrcode_source`（默认 `tv`）选择设备类型；115 每种设备类型只允许一个会话，扫码登录会挤掉同类型的其他会话。
+* **认证**：粘贴 Cookie，或在 `rclone config` 中扫描显示的二维码登录。登录得到的 Cookie 会被保存，一次性的 `qrcode_token` 会被清除。扫码登录先询问以哪种设备类型登录，默认取 `qrcode_source`（默认 `tv`），并把所选保存到其中；115 每种设备类型只允许一个会话，扫码登录会挤掉同类型的其他会话。
 * **上传**：115 需要整个文件和前 128 KiB 的 SHA1，并可能要求它指定区间的 SHA1。源能提供 SHA1 且支持按区间读取时流式上传；否则边计算哈希边写入临时文件。不超过 `chunk_size`（默认 16 MiB）的文件一次请求上传到阿里云 OSS，更大的文件使用分片上传；每片单独重试，OSS 令牌每 50 分钟刷新。
 * **秒传**：优先尝试，并应答区间校验（最多三轮）；也可用 `rclone backend rapid-upload` 和 `115://name|size|sha1|block_sha1` 链接。
 * **离线下载**：后端命令 `addurl`、`tasks`、`deltask`、`cleartasks`，以及 §6.4 的 RC 操作。

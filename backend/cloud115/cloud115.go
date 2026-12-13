@@ -45,6 +45,9 @@ const (
 	// blockedWait is how long a call blocked by the firewall waits
 	// before it is retried.
 	blockedWait = 10 * time.Second
+	// connLimitWait is how long a download turned away for the file's
+	// connections waits before it is tried again.
+	connLimitWait = 500 * time.Millisecond
 
 	// linkLifetime is how long a download link is kept when its URL
 	// states no expiry. 115's links carry it in their t parameter,
@@ -78,30 +81,10 @@ It is exchanged for a cookie on first use and then cleared.`,
 			Name: "qrcode_source",
 			Help: `Client device type to log in as with a QR code.
 
-Logging in as a device type signs out other sessions of the same type.`,
-			Default: "tv",
-			Examples: []fs.OptionExample{{
-				Value: "tv",
-				Help:  "Smart TV client",
-			}, {
-				Value: "web",
-				Help:  "Web browser client",
-			}, {
-				Value: "android",
-				Help:  "Android app client",
-			}, {
-				Value: "ios",
-				Help:  "iOS app client",
-			}, {
-				Value: "alipaymini",
-				Help:  "Alipay Mini Program",
-			}, {
-				Value: "wechatmini",
-				Help:  "WeChat Mini Program",
-			}, {
-				Value: "qandroid",
-				Help:  "QAndroid client",
-			}},
+Logging in as a device type signs out other sessions of the same type.
+The QR code login asks for it, with this as its default.`,
+			Default:  "tv",
+			Examples: qrSources,
 			Advanced: true,
 		}, {
 			Name:     "root_folder_id",
@@ -291,7 +274,35 @@ func decodeQRState(state string) (*driver115.QRCodeSession, error) {
 	return s, nil
 }
 
-// Config runs the QR code login flow
+// qrSources are the device types a QR code login can log in as. 115
+// keeps one session for each, so logging in as one signs out the
+// session of the same type elsewhere.
+var qrSources = []fs.OptionExample{{
+	Value: "tv",
+	Help:  "Smart TV client (signs out 115 on a TV)",
+}, {
+	Value: "alipaymini",
+	Help:  "Alipay Mini Program (signs out 115 in Alipay)",
+}, {
+	Value: "wechatmini",
+	Help:  "WeChat Mini Program (signs out 115 in WeChat)",
+}, {
+	Value: "qandroid",
+	Help:  "QAndroid client",
+}, {
+	Value: "web",
+	Help:  "Web browser client (signs out 115's website)",
+}, {
+	Value: "android",
+	Help:  "Android app client (signs out the 115 app on Android)",
+}, {
+	Value: "ios",
+	Help:  "iOS app client (signs out the 115 app on iPhone)",
+}}
+
+// Config runs the QR code login flow: it asks which device type to log
+// in as, then shows a QR code and waits for the 115 app to confirm the
+// login.
 func Config(ctx context.Context, name string, m configmap.Mapper, conf fs.ConfigIn) (*fs.ConfigOut, error) {
 	opt := new(Options)
 	if err := configstruct.Set(m, opt); err != nil {
@@ -305,22 +316,28 @@ func Config(ctx context.Context, name string, m configmap.Mapper, conf fs.Config
 		if conf.Result == "false" {
 			return nil, nil
 		}
-		client, _ := newClient(ctx, currentAppVersion(ctx))
-		session, err := client.QRCodeStart()
-		if err != nil {
-			return nil, fmt.Errorf("failed to start QR code login: %w", err)
-		}
-		code, err := qrcode.New(session.QrcodeContent, qrcode.Low)
-		if err != nil {
-			return nil, fmt.Errorf("failed to render QR code: %w", err)
-		}
-		state, err := encodeQRState(session)
+		out, err := fs.ConfigChooseExclusiveFixed("qr_source", "config_qr_source",
+			"Log in as which client?\n\n115 keeps one login for each kind of client, so the client chosen is signed out wherever else it is logged in.",
+			qrSources)
 		if err != nil {
 			return nil, err
 		}
-		return fs.ConfigConfirm(state, true, "config_qr_scanned",
-			"Scan this QR code with the 115 app and confirm the login on the phone:\n\n"+
-				code.ToSmallString(false)+"\nHave you confirmed the login?")
+		if opt.QRCodeSource != "" {
+			out.Option.Default = opt.QRCodeSource
+		}
+		return out, nil
+	case conf.State == "qr_source":
+		source := conf.Result
+		if source == "" {
+			source = opt.QRCodeSource
+		}
+		if !slices.ContainsFunc(qrSources, func(e fs.OptionExample) bool { return e.Value == source }) {
+			return nil, fmt.Errorf("unknown client %q to log in as", source)
+		}
+		m.Set("qrcode_source", source)
+		return qrCode(ctx)
+	case conf.State == "qr_code":
+		return qrCode(ctx)
 	case strings.HasPrefix(conf.State, qrStatePrefix):
 		if conf.Result == "false" {
 			return nil, errors.New("QR code login aborted")
@@ -337,7 +354,7 @@ func Config(ctx context.Context, name string, m configmap.Mapper, conf fs.Config
 		switch {
 		case status.IsAllowed():
 		case status.IsExpired(), status.IsCanceled():
-			return fs.ConfigError("qr_start", "The QR code expired or the login was cancelled, starting again.")
+			return fs.ConfigError("qr_code", "The QR code expired or the login was cancelled, starting again.")
 		default:
 			return fs.ConfigConfirm(conf.State, true, "config_qr_scanned",
 				"The login has not been confirmed in the 115 app yet. Have you confirmed it now?")
@@ -355,6 +372,26 @@ func Config(ctx context.Context, name string, m configmap.Mapper, conf fs.Config
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown state %q", conf.State)
+}
+
+// qrCode starts a QR code login and shows its code.
+func qrCode(ctx context.Context) (*fs.ConfigOut, error) {
+	client, _ := newClient(ctx, currentAppVersion(ctx))
+	session, err := client.QRCodeStart()
+	if err != nil {
+		return nil, fmt.Errorf("failed to start QR code login: %w", err)
+	}
+	code, err := qrcode.New(session.QrcodeContent, qrcode.Low)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render QR code: %w", err)
+	}
+	state, err := encodeQRState(session)
+	if err != nil {
+		return nil, err
+	}
+	return fs.ConfigConfirm(state, true, "config_qr_scanned",
+		"Scan this QR code with the 115 app and confirm the login on the phone:\n\n"+
+			code.ToSmallString(false)+"\nHave you confirmed the login?")
 }
 
 // login authenticates the client from the configured credentials
@@ -429,8 +466,9 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		CaseInsensitive:         false,
 		CanHaveEmptyDirectories: true,
 		FindByListing:           true,
-		// Estimates, not measurements: 115 throttles parallel
-		// downloads of one file and of one account.
+		// 115's CDN allows two connections to a file at once
+		// ("115 pmt 3-2" turns a third away); the account's limit is
+		// an estimate.
 		MaxFileStreams: 2,
 		MaxStreams:     4,
 	}).Fill(ctx, f)
@@ -957,15 +995,32 @@ func (o *Object) openLink(ctx context.Context, link *linkcache.Link, options []f
 	err := o.fs.dlPacer.CallContext(ctx, func() (bool, error) {
 		var err error
 		resp, err = o.fs.srv.Call(ctx, &opts)
+		if connLimited(resp, err) {
+			// A connection to the file closing frees its place
+			return true, pacer.RetryAfterError(err, connLimitWait)
+		}
 		return o.fs.shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
+		if connLimited(resp, err) {
+			// Not a refusal of the link: the file was busy throughout
+			return nil, &downloadError{status: http.StatusTooManyRequests, err: err}
+		}
 		if resp != nil {
 			return nil, &downloadError{status: resp.StatusCode, err: err}
 		}
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// connLimited reports whether 115's CDN turned a download away because
+// the file already has as many connections as it allows: a 403 whose
+// body says "115 pmt <connection>-<allowed>", such as "115 pmt 3-2" for
+// a third connection where two are allowed.
+func connLimited(resp *http.Response, err error) bool {
+	return resp != nil && resp.StatusCode == http.StatusForbidden && err != nil &&
+		strings.Contains(err.Error(), "115 pmt")
 }
 
 // Update replaces the object content.

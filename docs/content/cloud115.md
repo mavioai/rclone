@@ -20,9 +20,11 @@ empty and log in by scanning the QR code shown in the terminal with the 115
 app. After a QR login the cookie is stored in the config and the one-time
 `qrcode_token` is cleared.
 
-`qrcode_source` selects the device type the session is created for (default
-`tv`). 115 allows one session per device type, so logging in signs out any
-other session of the same type.
+The QR code login first asks which device type to create the session for,
+defaulting to `qrcode_source` (default `tv`), and saves the choice there. 115
+allows one session per device type, so logging in signs out any other session
+of the same type: `tv` a 115 TV app, `alipaymini` and `wechatmini` 115 in
+Alipay and WeChat, `android` and `ios` the phone apps.
 
 ```ini
 [my115]
@@ -96,6 +98,7 @@ Properties:
 Client device type to log in as with a QR code.
 
 Logging in as a device type signs out other sessions of the same type.
+The QR code login asks for it, with this as its default.
 
 Properties:
 
@@ -105,19 +108,19 @@ Properties:
 - Default:     "tv"
 - Examples:
   - "tv"
-    - Smart TV client
-  - "web"
-    - Web browser client
-  - "android"
-    - Android app client
-  - "ios"
-    - iOS app client
+    - Smart TV client (signs out 115 on a TV)
   - "alipaymini"
-    - Alipay Mini Program
+    - Alipay Mini Program (signs out 115 in Alipay)
   - "wechatmini"
-    - WeChat Mini Program
+    - WeChat Mini Program (signs out 115 in WeChat)
   - "qandroid"
     - QAndroid client
+  - "web"
+    - Web browser client (signs out 115's website)
+  - "android"
+    - Android app client (signs out the 115 app on Android)
+  - "ios"
+    - iOS app client (signs out the 115 app on iPhone)
 
 #### --cloud115-root-folder-id
 

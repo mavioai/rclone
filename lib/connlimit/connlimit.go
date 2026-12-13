@@ -80,8 +80,9 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 	if l == nil || (perFile <= 0 && perAccount <= 0) {
 		return open(ctx)
 	}
+	// The opened body reads under ctx, so ctx ends only when the
+	// stream closes or fails to open
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	s := &Stream{l: l, file: file, perFile: perFile, cancel: cancel}
 	s.lastRead.Store(time.Now().UnixNano())
 
@@ -118,6 +119,7 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 			s.account = slots
 		case <-ctx.Done():
 			s.release()
+			cancel()
 			return nil, ctx.Err()
 		}
 	}
@@ -125,6 +127,7 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 	body, err := open(ctx)
 	if err != nil {
 		s.release()
+		cancel()
 		if s.preempt.Load() {
 			return nil, ErrPreempted
 		}
@@ -136,6 +139,7 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 		s.mu.Unlock()
 		_ = body.Close()
 		s.release()
+		cancel()
 		return nil, ErrPreempted
 	}
 	s.body = body
@@ -196,7 +200,9 @@ func (s *Stream) close(preempted bool) error {
 	if closed {
 		return nil
 	}
-	return body.Close()
+	err := body.Close()
+	s.cancel()
+	return err
 }
 
 // release frees the stream's slots.

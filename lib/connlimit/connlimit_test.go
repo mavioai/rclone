@@ -174,3 +174,36 @@ func TestPreemptWhileOpening(t *testing.T) {
 	require.NoError(t, s.Close())
 	assert.Equal(t, 0, l.Streams("f"))
 }
+
+// ctxBody reads like an HTTP body: under the context of its request.
+type ctxBody struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (b ctxBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.Reader.Read(p)
+}
+
+func (b ctxBody) Close() error { return nil }
+
+// The body of an opened stream keeps reading after the open returns,
+// and its context ends when the stream closes.
+func TestOpenedBodyReads(t *testing.T) {
+	l := New(0, 0)
+	var openCtx context.Context
+	rc, err := l.OpenLimited(context.Background(), "file", "account", 2, 4, func(ctx context.Context) (io.ReadCloser, error) {
+		openCtx = ctx
+		return ctxBody{ctx: ctx, Reader: strings.NewReader("content")}, nil
+	})
+	require.NoError(t, err)
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	assert.Equal(t, "content", string(data))
+	require.NoError(t, openCtx.Err())
+	require.NoError(t, rc.Close())
+	assert.ErrorIs(t, openCtx.Err(), context.Canceled)
+}

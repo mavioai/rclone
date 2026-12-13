@@ -2,8 +2,12 @@
 // account.
 //
 // When a file has as many streams as it may, opening another closes the
-// stream of that file read least recently: players and browsers open
-// the next stream before they drop the last. When an account has as
+// stream of that file read least recently once it has not been read for
+// a while: players and browsers open the next stream before they drop
+// the last. Until then the opening waits, so that streams still being
+// read are not closed for one another, as readers of two places of a
+// file would close each other's streams again and again. When an
+// account has as
 // many streams as it may, opening another waits for a slot. A stream
 // closed while it still opens has its opening canceled, and keeps its
 // account's slot until the opening returns, so that streams opening
@@ -23,6 +27,10 @@ import (
 // for a newer stream of its file.
 var ErrPreempted = errors.New("stream closed for a newer stream of the file")
 
+// idlePreempt is how long a stream of a file has not been read before a
+// newer stream of the file may close it.
+const idlePreempt = 2 * time.Second
+
 // Limiter caps open streams. A zero limit means no limit.
 type Limiter struct {
 	perFile    int
@@ -31,6 +39,8 @@ type Limiter struct {
 	mu       sync.Mutex
 	files    map[string]map[*Stream]struct{}
 	accounts map[string]chan struct{}
+	// freed is closed, and replaced, when a stream frees its file's slot.
+	freed chan struct{}
 }
 
 // New makes a limiter allowing perFile streams of a file and perAccount
@@ -41,6 +51,7 @@ func New(perFile, perAccount int) *Limiter {
 		perAccount: perAccount,
 		files:      make(map[string]map[*Stream]struct{}),
 		accounts:   make(map[string]chan struct{}),
+		freed:      make(chan struct{}),
 	}
 }
 
@@ -87,23 +98,12 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 	s.lastRead.Store(time.Now().UnixNano())
 
 	if perFile > 0 {
-		l.mu.Lock()
-		streams := l.files[file]
-		if streams == nil {
-			streams = make(map[*Stream]struct{})
-			l.files[file] = streams
+		if err := l.takeFileSlot(ctx, s); err != nil {
+			cancel()
+			return nil, err
 		}
-		var victims []*Stream
-		for len(streams) >= perFile {
-			victim := oldest(streams)
-			delete(streams, victim)
-			victims = append(victims, victim)
-		}
-		streams[s] = struct{}{}
-		l.mu.Unlock()
-		for _, victim := range victims {
-			_ = victim.close(true)
-		}
+		// A stream that waited counts as read when it gets its slot
+		s.lastRead.Store(time.Now().UnixNano())
 	}
 
 	if perAccount > 0 {
@@ -145,6 +145,46 @@ func (l *Limiter) OpenLimited(ctx context.Context, file, account string, perFile
 	s.body = body
 	s.mu.Unlock()
 	return s, nil
+}
+
+// takeFileSlot adds s to the streams of its file once it has room: when
+// the file has as many streams as it may, the stream read least recently
+// is closed once it has not been read for idlePreempt, unless a stream
+// closes first.
+func (l *Limiter) takeFileSlot(ctx context.Context, s *Stream) error {
+	for {
+		l.mu.Lock()
+		streams := l.files[s.file]
+		if streams == nil {
+			streams = make(map[*Stream]struct{})
+			l.files[s.file] = streams
+		}
+		if len(streams) < s.perFile {
+			streams[s] = struct{}{}
+			l.mu.Unlock()
+			return nil
+		}
+		victim := oldest(streams)
+		idle := time.Since(time.Unix(0, victim.lastRead.Load()))
+		if idle >= idlePreempt {
+			delete(streams, victim)
+			streams[s] = struct{}{}
+			l.mu.Unlock()
+			_ = victim.close(true)
+			return nil
+		}
+		freed := l.freed
+		l.mu.Unlock()
+		timer := time.NewTimer(idlePreempt - idle)
+		select {
+		case <-freed:
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+		timer.Stop()
+	}
 }
 
 // oldest returns the stream read least recently.
@@ -224,10 +264,16 @@ func (s *Stream) releaseFile() {
 		l := s.l
 		l.mu.Lock()
 		if streams := l.files[s.file]; streams != nil {
-			delete(streams, s)
-			if len(streams) == 0 {
-				delete(l.files, s.file)
+			if _, ok := streams[s]; ok {
+				delete(streams, s)
+				if len(streams) == 0 {
+					delete(l.files, s.file)
+				}
 			}
+		}
+		if l.freed != nil {
+			close(l.freed)
+			l.freed = make(chan struct{})
 		}
 		l.mu.Unlock()
 	})

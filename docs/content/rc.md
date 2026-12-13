@@ -195,7 +195,8 @@ Default 1m0s.
 
 Maximum number of streams of one file open when serving remote
 objects. When a file has this many, opening another closes the one
-read least recently. 0 means the backend's default (the
+read least recently once it has gone unread for 2s, and waits until
+then, or until a stream of the file closes. 0 means the backend's default (the
 `MaxFileStreams` feature, set for the cloud drives that throttle
 concurrent downloads), and -1 no limit.
 
